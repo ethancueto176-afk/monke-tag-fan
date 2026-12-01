@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MONKE TAG - Monster Shooter (fan game)</title>
+<style>
+body{margin:0;background:#0d0f14;color:#e8ecf1;font-family:ui-monospace,Consolas,Menlo,monospace;overflow:hidden}
+#c{position:fixed;inset:0;display:block}
+#menu{position:fixed;inset:0;background:radial-gradient(circle at 50% 30%,#1b2430,#0d0f14 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:10}
+#menu h1{font-size:min(11vw,64px);margin:0;letter-spacing:6px;color:#7ec8ff;text-shadow:0 4px 24px #143a5c}
+#menu h2{font-size:min(4vw,16px);margin:6px 0 26px;color:#9fb4c8;font-weight:400;letter-spacing:2px}
+.row{display:flex;gap:10px;align-items:center;margin:6px 0}
+.btn{background:#16324a;color:#bfe3ff;border:2px solid #2c5f8a;border-radius:12px;padding:14px 26px;font:700 18px ui-monospace,monospace;letter-spacing:2px;cursor:pointer}
+.btn:hover{background:#1d425f}
+.btn.go{background:#123b23;border-color:#2f7f45;color:#b8f7c9;font-size:22px}
+.btn:disabled{opacity:.35;cursor:default}
+input{background:#0c1218;border:2px solid #2c5f8a;color:#e8ecf1;border-radius:10px;padding:12px 14px;font:16px ui-monospace,monospace;letter-spacing:3px;width:170px;text-align:center;text-transform:uppercase}
+.note{color:#5f7488;font-size:11px;margin-top:22px;text-align:center;line-height:1.7;max-width:560px;padding:0 16px}
+#status{color:#ffb86c;font-size:13px;min-height:18px;margin-top:10px;letter-spacing:1px}
+#hud{position:fixed;inset:0;pointer-events:none;display:none;z-index:5;font-family:ui-monospace,monospace}
+#topleft{position:absolute;top:12px;left:14px;font-size:15px;letter-spacing:2px}
+#hearts{font-size:20px;letter-spacing:3px}
+#topright{position:absolute;top:12px;right:14px;text-align:right;font-size:15px;letter-spacing:2px;color:#ffd28a}
+#crosshair{position:absolute;left:50%;top:50%;width:8px;height:8px;margin:-4px;border:2px solid #fff;border-radius:50%;opacity:.7}
+#netline{position:absolute;bottom:10px;left:14px;font-size:11px;color:#6f8a9e;letter-spacing:1px}
+#death{position:fixed;inset:0;background:rgba(60,0,0,.55);display:none;align-items:center;justify-content:center;flex-direction:column;z-index:9}
+#death h1{font-size:min(10vw,52px);color:#ff9b8a;letter-spacing:5px;margin:0 0 12px}
+#death p{color:#e8ecf1;font-size:16px;letter-spacing:2px}
+#lobby{margin-top:14px;color:#8fd3a8;font-size:14px;letter-spacing:2px;min-height:20px}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
+</script>
+</head>
+<body>
+<div id="menu">
+  <h1>MONKE TAG</h1>
+  <h2>MONSTER SHOOTER &middot; a gorilla tag fan game</h2>
+  <div class="row"><input id="name" maxlength="12" placeholder="NAME" autocomplete="off"></div>
+  <div class="row"><button class="btn" id="mk">MAKE ROOM</button><input id="code" maxlength="8" placeholder="CODE" autocomplete="off"><button class="btn" id="jn">JOIN</button></div>
+  <div id="lobby"></div>
+  <div class="row">
+    <button class="btn go" id="vr">ENTER VR</button>
+    <button class="btn go" id="flat">PLAY</button>
+  </div>
+  <div id="status"></div>
+  <div class="note">Desktop: WASD move, mouse look, click to shoot. VR headset (Quest browser): grip both triggers, swing your arms like a gorilla to run, right trigger to shoot.<br><br>Fan project, not affiliated with Another Axiom. Movement inspired by GorillaLocomotion (MIT, Another Axiom).</div>
+</div>
+<div id="hud">
+  <div id="topleft"><div id="hearts">&#10084;&#10084;&#10084;&#10084;&#10084;</div><div id="wavel" style="color:#9fb4c8;margin-top:6px"></div></div>
+  <div id="topright"><div id="scorel">SCORE 0</div><div id="rooml"></div></div>
+  <div id="crosshair"></div>
+  <div id="netline"></div>
+</div>
+<div id="death"><h1>YOU GOT TAGGED</h1><p id="resp">respawning...</p></div>
+<script type="module">
+import * as THREE from 'three';
+const WSURL='wss://zombie-outbreak.ethancueto176-ace.workers.dev/ws';
+const $=id=>document.getElementById(id);
+let VRCAP=false;
+if(navigator.xr){try{VRCAP=await navigator.xr.isSessionSupported('immersive-vr');}catch(e){VRCAP=false;}}
+$('vr').disabled=!VRCAP;
+if(!VRCAP)$('vr').textContent='ENTER VR (no headset found)';
+
+// ---------- world ----------
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x87b8de);
+scene.fog=new THREE.Fog(0x87b8de,40,140);
+const hemi=new THREE.HemisphereLight(0xbfd8ff,0x4a5b3a,0.9);scene.add(hemi);
+const sun=new THREE.DirectionalLight(0xfff2d0,1.1);sun.position.set(30,50,10);scene.add(sun);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.xr.enabled=true;renderer.domElement.id='c';document.body.appendChild(renderer.domElement);
+addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();});
+
+const colliders=[]; // {x,z,r}
+function addTrunk(x,z,r){colliders.push({x:x,z:z,r:r});}
+const ground=new THREE.Mesh(new THREE.CircleGeometry(90,48),new THREE.MeshLambertMaterial({color:0x5f7d43}));
+ground.rotation.x=-Math.PI/2;scene.add(ground);
+const leafM=new THREE.MeshLambertMaterial({color:0x2f6b34});
+const barkM=new THREE.MeshLambertMaterial({color:0x6b4a2b});
+const rockM=new THREE.MeshLambertMaterial({color:0x8a8f96});
+for(let i=0;i<26;i++){
+  const a=Math.random()*Math.PI*2,d=14+Math.random()*66,x=Math.cos(a)*d,z=Math.sin(a)*d;
+  const t=new THREE.Mesh(new THREE.CylinderGeometry(0.5,0.7,6+Math.random()*5,7),barkM);
+  t.position.set(x,(6+Math.random()*5)/2,z);scene.add(t);
+  const lv=new THREE.Mesh(new THREE.ConeGeometry(2.4+Math.random(),4+Math.random()*3,7),leafM);
+  lv.position.set(x,t.position.y+3.6,z);scene.add(lv);addTrunk(x,z,0.9);
+}
+for(let i=0;i<14;i++){
+  const a=Math.random()*Math.PI*2,d=10+Math.random()*60,x=Math.cos(a)*d,z=Math.sin(a)*d;
+  const r=new THREE.Mesh(new THREE.IcosahedronGeometry(1+Math.random()*1.6,0),rockM);
+  r.position.set(x,0.5,z);r.rotation.set(Math.random(),Math.random(),0);scene.add(r);addTrunk(x,z,1.3);
+}
+// wooden walls around the map (visible boundary)
+const wallM=new THREE.MeshLambertMaterial({color:0x7a5230});
+for(let s=0;s<4;s++){
+  const w=new THREE.Mesh(new THREE.BoxGeometry(140,3,1),wallM);
+  const a=s*Math.PI/2;w.position.set(Math.sin(a)*70,1.5,Math.cos(a)*70);w.rotation.y=a;scene.add(w);
+}
+// ---------- player ----------
+const player=new THREE.Group();scene.add(player);   // feet position
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,0.05,300);
+camera.position.set(0,1.6,0);player.add(camera);
+const hands=[];
+for(let i=0;i<2;i++){
+  const c=renderer.xr.getController(i);player.add(c);
+  const palm=new THREE.Group();
+  const arm=new THREE.Mesh(new THREE.CapsuleGeometry(0.09,0.5,4,8),new THREE.MeshLambertMaterial({color:0x2b2b33}));
+  arm.rotation.x=Math.PI/2;arm.position.z=-0.28;palm.add(arm);
+  const fist=new THREE.Mesh(new THREE.SphereGeometry(0.13,10,8),new THREE.MeshLambertMaterial({color:0x35353f}));
+  palm.add(fist);
+  c.add(palm);hands.push({c,last:null,vel:new THREE.Vector3()});
+}
+const headM=new THREE.Mesh(new THREE.SphereGeometry(0.16,12,10),new THREE.MeshLambertMaterial({color:0x35353f}));
+headM.position.set(0,-0.02,-0.22);camera.add(headM);
+// gun on the right hand
+const gun=new THREE.Group();
+const gbody=new THREE.Mesh(new THREE.BoxGeometry(0.09,0.12,0.34),new THREE.MeshLambertMaterial({color:0x20242b}));
+const barrel=new THREE.Mesh(new THREE.CylinderGeometry(0.025,0.025,0.3,8),new THREE.MeshLambertMaterial({color:0x111318}));
+barrel.rotation.x=Math.PI/2;barrel.position.set(0,0.03,-0.3);gun.add(gbody,barrel);
+gun.position.set(0.02,-0.06,-0.12);hands[1].c.add(gun);
+const flash=new THREE.Mesh(new THREE.SphereGeometry(0.07,8,6),new THREE.MeshBasicMaterial({color:0xffd873}));
+flash.visible=false;barrel.add(flash);flash.position.z=-0.2;
+
+// ---------- mode / input ----------
+let mode=null;
+let flatVy=0,onGround=true,pitch=0;
+const keys={};
+addEventListener('keydown',e=>{keys[e.code]=true;});
+addEventListener('keyup',e=>{keys[e.code]=false;});
+document.addEventListener('mousedown',e=>{if(mode==='flat'&&document.pointerLockElement)shoot(flatAim());});
+document.addEventListener('mousemove',e=>{if(mode==='flat'&&document.pointerLockElement){player.rotation.y-=e.movementX*0.0025;pitch=Math.max(-1.4,Math.min(1.4,pitch-e.movementY*0.0025));camera.rotation.x=pitch;}});
+document.addEventListener('click',()=>{if(mode==='flat'&&!document.pointerLockElement)renderer.domElement.requestPointerLock();});
+function flatAim(){const d=new THREE.Vector3();camera.getWorldDirection(d);return {o:camera.getWorldPosition(new THREE.Vector3()),d:d};}
+
+async function enterVR(){
+  try{
+    const session=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']});
+    await renderer.xr.setSession(session);
+    session.addEventListener('selectstart',e=>{if(e.inputSource&&e.inputSource.handedness==='right')shoot(gunAimVR());});
+    mode='vr';start();
+  }catch(e){$('status').textContent='VR would not start: '+(e.message||e);}
+}
+$('vr').onclick=enterVR;
+$('flat').onclick=()=>{mode='flat';start();};
+
+function start(){
+  $('menu').style.display='none';$('hud').style.display='block';
+  $('rooml').textContent=room?('ROOM '+room):'SOLO';
+  player.position.set(0,0,0);player.rotation.y=0;pitch=0;camera.rotation.x=0;
+  hp=5;score=0;updateHUD();
+  if(isHost){wave=0;for(const m of monsters)scene.remove(m.g);monsters.length=0;nextWave();}
+  if(net.ws&&net.ws.readyState===1&&isHost)netSend({t:'start'});
+}
+
+// ---------- shooting ----------
+const ray=new THREE.Raycaster();ray.far=200;
+let lastShot=0;
+const tracers=[];
+function tracer(p0,p1){
+  const g=new THREE.BufferGeometry().setFromPoints([p0,p1]);
+  const l=new THREE.Line(g,new THREE.LineBasicMaterial({color:0xffe08a,transparent:true,opacity:0.9}));
+  scene.add(l);tracers.push({l,t:0.09});
+}
+function shoot(aim){
+  const t=performance.now();if(t-lastShot<150)return;lastShot=t;
+  flash.visible=true;setTimeout(()=>flash.visible=false,60);
+  ray.set(aim.o,aim.d);
+  const hits=ray.intersectObjects(monsters.map(m=>m.g),true);
+  const end=hits.length?hits[0].point:aim.o.clone().add(aim.d.clone().multiplyScalar(60));
+  tracer(aim.o,end);
+  if(hits.length){
+    let o=hits[0].object;while(o&&!o.userData.mon)o=o.parent;
+    if(o&&o.userData.mon)hitMonke(o.userData.mon);
+  }
+}
+function gunAimVR(){
+  const p=new THREE.Vector3(),q=new THREE.Quaternion();hands[1].c.getWorldPosition(p);hands[1].c.getWorldQuaternion(q);
+  const d=new THREE.Vector3(0,0,-1).applyQuaternion(q);
+  return {o:p.add(d.clone().multiplyScalar(0.45)),d:d};
+}
+// ---------- monsters ----------
+let hp=5,score=0,wave=0,alive=true;
+const monsters=[];
+const bodyM=new THREE.MeshLambertMaterial({color:0x4a2f2a});
+const darkM=new THREE.MeshLambertMaterial({color:0x2a1c1a});
+const eyeM=new THREE.MeshBasicMaterial({color:0xff5533});
+function makeMonke(){
+  const g=new THREE.Group();
+  const t=new THREE.Mesh(new THREE.CapsuleGeometry(0.35,0.5,4,8),bodyM);t.position.y=0.9;g.add(t);
+  const h=new THREE.Mesh(new THREE.SphereGeometry(0.28,10,8),darkM);h.position.y=1.55;g.add(h);
+  const e1=new THREE.Mesh(new THREE.SphereGeometry(0.05,6,5),eyeM);e1.position.set(-0.11,1.6,-0.24);g.add(e1);
+  const e2=e1.clone();e2.position.x=0.11;g.add(e2);
+  const a1=new THREE.Mesh(new THREE.CapsuleGeometry(0.09,0.55,4,6),bodyM);a1.position.set(-0.4,1.0,0.15);a1.rotation.z=0.5;g.add(a1);
+  const a2=a1.clone();a2.position.x=0.4;a2.rotation.z=-0.5;g.add(a2);
+  return g;
+}
+function spawnMonke(){
+  const a=Math.random()*Math.PI*2,d=45+Math.random()*20;
+  const g=makeMonke();g.position.set(Math.cos(a)*d,0,Math.sin(a)*d);
+  const m={g,hp:3,sp:2.2+wave*0.35+Math.random()*0.6,hitAt:0,dmgCd:0};
+  g.userData.mon=m;g.traverse(o=>{o.userData.mon=m;});scene.add(g);monsters.push(m);
+}
+function nextWave(){wave++;$('wavel').textContent='WAVE '+wave;const n=2+wave;for(let i=0;i<n;i++)setTimeout(()=>{if(isHost&&alive&&mode)spawnMonke();},i*700);}
+function hitMonke(m){
+  m.hp--;m.hitAt=performance.now();
+  if(m.hp<=0){
+    scene.remove(m.g);const i=monsters.indexOf(m);if(i>=0)monsters.splice(i,1);
+    if(isHost){score+=10;updateHUD();if(!monsters.length)setTimeout(nextWave,3500);}
+    else{score+=10;updateHUD();netSend({t:'h',i:m.id});}
+  }
+}
+const up=new THREE.Vector3(0,1,0);
+function slide(p,c){ // push point p out of collider c
+  const dx=p.x-c.x,dz=p.z-c.z,d=Math.sqrt(dx*dx+dz*dz);
+  if(d<c.r+0.45&&d>0.0001){const k=(c.r+0.45)/d;p.x=c.x+dx*k;p.z=c.z+dz*k;}
+}
+function monkeUpdate(dt){
+  if(!isHost)return;
+  const now=performance.now();
+  const targets=[{p:player.position,uid:name}];
+  for(const r of remotes.values())if(r.pos)targets.push({p:r.pos,uid:r.uid});
+  for(const m of monsters){
+    const flashOn=now-m.hitAt<120;
+    let best=null,bd=1e9;
+    for(const t of targets){const d=t.p.distanceTo(m.g.position);if(d<bd){bd=d;best=t;}}
+    if(best&&bd<70){
+      const dir=best.p.clone().sub(m.g.position);dir.y=0;
+      const len=dir.length();if(len>0.01)dir.multiplyScalar(1/len);
+      const nx=m.g.position.x+dir.x*m.sp*dt,nz=m.g.position.z+dir.z*m.sp*dt;
+      const np=new THREE.Vector3(nx,0,nz);
+      for(const c of colliders)slide(np,c);
+      np.x=Math.max(-68,Math.min(68,np.x));np.z=Math.max(-68,Math.min(68,np.z));
+      m.g.position.copy(np);
+      m.g.rotation.y=Math.atan2(dir.x,dir.z);
+      if(bd<1.3&&now>m.dmgCd){m.dmgCd=now+1100;damage(best.uid,1,best.p);}
+    }
+    m.g.children[0].scale.y=flashOn?1.15:1;
+    m.g.position.y=Math.abs(Math.sin(now/140))*(bd<70?0.12:0);
+  }
+}
+function damage(uid,n,pos){
+  if(uid===name){takeDamage(n,pos);}
+  else netSend({t:'ev',d:{t:'dmg',who:uid,n:n,x:pos.x,z:pos.z}});
+}
+function takeDamage(n,pos){
+  hp-=n;updateHUD();
+  if(pos){const away=player.position.clone().sub(pos);away.y=0;const l=away.length();if(l>0.01){away.multiplyScalar(3/l);player.position.add(away);}}
+  if(hp<=0&&alive){alive=false;$('death').style.display='flex';
+    setTimeout(()=>{hp=5;alive=true;$('death').style.display='none';player.position.set(0,0,0);updateHUD();},3000);}
+}
+// ---------- network: live room servers ----------
+const net={ws:null,room:null,role:'host',lastPose:0,lastSnap:0,lastHb:0};
+let room=null,isHost=true,name='monke'+Math.floor(1000+Math.random()*9000);
+const remotes=new Map(); // uid -> {uid,pos,ry,hL,hR,g}
+let monId=1;
+function netSend(o){try{if(net.ws&&net.ws.readyState===1)net.ws.send(JSON.stringify(o));}catch(e){}}
+function connect(code,role){
+  room=code;net.role=role;isHost=(role==='host');
+  try{net.ws=new WebSocket(WSURL+'?room='+encodeURIComponent(code)+'&uid='+encodeURIComponent(name));}catch(e){$('status').textContent='could not reach servers';return;}
+  net.ws.onopen=()=>netSend({t:'join',role:role});
+  net.ws.onmessage=ev=>{
+    let m;try{m=JSON.parse(ev.data);}catch(e){return;}
+    if(m.t==='joined'){$('status').textContent='connected to room '+code;updateLobby(m.m);}
+    else if(m.t==='meta')updateLobby(m.m);
+    else if(m.t==='ev'&&m.d)onNetEv(m.d);
+    else if(m.t==='full')$('status').textContent='room is full (2 players max)';
+    else if(m.t==='banned')$('status').textContent='you are banned from that room';
+  };
+  net.ws.onclose=()=>{$('netline').textContent='server disconnected';};
+}
+function updateLobby(m){
+  const other=m.g&&m.h?((m.h===name)?m.g:m.h):null;
+  $('lobby').textContent=m.st==='p'?'in game with '+other:'waiting: '+(m.g?'friend joined':'friend not here yet (code '+room+')');
+}
+function onNetEv(d){
+  if(d.t==='p'){ // player pose
+    let r=remotes.get(d.who);
+    if(!r){
+      const g=makeMonke();g.traverse(o=>{if(o.material)o.material=o.material.clone();});
+      g.children[0].material.color.setHex(0x3a3f52);g.children[1].material.color.setHex(0x23283a);
+      scene.add(g);r={uid:d.who,pos:new THREE.Vector3(d.x,0,d.z),ry:d.ry,hL:null,hR:null,g:g};remotes.set(d.who,r);
+    }
+    r.tx=d.x;r.tz=d.z;r.ry=d.ry;r.hL=d.hL;r.hR=d.hR;
+  }else if(d.t==='m'&&d.who!==name){applySnap(d);}
+  else if(d.t==='h'&&isHost){const m=monsters.find(x=>x.id===d.i);if(m)hitMonke(m);}
+  else if(d.t==='dmg'&&d.who===name){takeDamage(d.n,new THREE.Vector3(d.x,0,d.z));}
+  else if(d.t==='bye'){const r=remotes.get(d.who);if(r){scene.remove(r.g);remotes.delete(d.who);}}
+}
+function applySnap(d){
+  if($('wavel').textContent!=='WAVE '+d.w){wave=d.w;$('wavel').textContent='WAVE '+wave;}
+  const seen=new Set();
+  for(const s of d.a){
+    seen.add(String(s.i));
+    let m=null;
+    for(const k of monsters)if(String(k.id)===String(s.i)){m=k;break;}
+    if(!m){
+      const g=makeMonke();const nm={id:s.i,g:g,hp:s.h,sp:0};g.userData.mon=nm;g.traverse(o=>{o.userData.mon=nm;});
+      g.position.set(s.x,0,s.z);scene.add(g);monsters.push(nm);m=nm;
+    }
+    m.g.position.x=s.x;m.g.position.z=s.z;m.g.position.y=s.y;m.g.rotation.y=s.ry;
+  }
+  for(let i=monsters.length-1;i>=0;i--){if(!seen.has(String(monsters[i].id))){scene.remove(monsters[i].g);monsters.splice(i,1);}}
+}
+function broadcastPose(){
+  const t=performance.now();if(t-net.lastPose<100)return;net.lastPose=t;
+  const hL=new THREE.Vector3(),hR=new THREE.Vector3();
+  if(mode==='vr'){hands[0].c.getWorldPosition(hL);hands[1].c.getWorldPosition(hR);}
+  else{camera.getWorldPosition(hL);hL.x-=0.3;hR.copy(hL);hR.x+=0.6;}
+  netSend({t:'ev',d:{t:'p',who:name,x:+player.position.x.toFixed(2),y:+player.position.y.toFixed(2),z:+player.position.z.toFixed(2),ry:+player.rotation.y.toFixed(2),hL:[+hL.x.toFixed(2),+hL.y.toFixed(2),+hL.z.toFixed(2)],hR:[+hR.x.toFixed(2),+hR.y.toFixed(2),+hR.z.toFixed(2)]}});
+}
+function broadcastSnap(){
+  if(!isHost)return;const t=performance.now();if(t-net.lastSnap<100)return;net.lastSnap=t;
+  const a=monsters.map(m=>({i:m.id,x:+m.g.position.x.toFixed(2),y:+m.g.position.y.toFixed(2),z:+m.g.position.z.toFixed(2),ry:+m.g.rotation.y.toFixed(2),h:m.hp}));
+  netSend({t:'ev',d:{t:'m',who:name,w:wave,a:a}});
+}
+
+// ---------- menu wiring ----------
+$('name').value=name;
+$('mk').onclick=()=>{
+  name=($('name').value||name).slice(0,12);
+  room=Array.from({length:6},()=>'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[Math.floor(Math.random()*31)]).join('');
+  connect(room,'host');$('status').textContent='room '+room+' is live, waiting for a friend';
+};
+$('jn').onclick=()=>{
+  name=($('name').value||name).slice(0,12);
+  const c=$('code').value.trim().toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if(!c){$('status').textContent='type a room code first';return;}
+  connect(c,'guest');$('status').textContent='joining '+c+'...';
+};
+// ---------- update ----------
+const vtmp=new THREE.Vector3();
+function updateLoco(dt){
+  if(mode==='vr'){
+    const head=new THREE.Vector3();camera.getWorldPosition(head);
+    let drive=new THREE.Vector3(),count=0,down=0;
+    for(const h of hands){
+      const cur=new THREE.Vector3();h.c.getWorldPosition(cur);
+      if(h.last){
+        const v=cur.clone().sub(h.last).divideScalar(Math.max(dt,0.001));
+        if(cur.y<head.y-0.12){drive.add(v);count++;down=Math.min(down,v.y);}
+      }
+      h.last=cur;
+    }
+    if(count){
+      const swing=drive.divideScalar(count).multiplyScalar(1.15);swing.y=0;
+      const sp=swing.length();
+      if(sp>0.25){
+        player.position.x+=swing.x*dt*60/60*1.6;player.position.z+=swing.z*dt*60/60*1.6;
+        if(down<-4.5&&player.position.y<=0.01)flatVy=3.4;
+      }
+    }
+  }else if(mode==='flat'&&document.pointerLockElement){
+    const f=new THREE.Vector3(-Math.sin(player.rotation.y),0,-Math.cos(player.rotation.y));
+    const r=new THREE.Vector3(f.z,0,-f.x);
+    const mv=new THREE.Vector3();
+    if(keys.KeyW)mv.add(f);if(keys.KeyS)mv.sub(f);
+    if(keys.KeyD)mv.add(r);if(keys.KeyA)mv.sub(r);
+    if(mv.lengthSq()>0)mv.normalize().multiplyScalar(keys.ShiftLeft?9:5.5);
+    player.position.x+=mv.x*dt;player.position.z+=mv.z*dt;
+    if(keys.Space&&onGround){flatVy=4.2;onGround=false;}
+  }
+  // gravity + bounds + collisions (both modes)
+  flatVy-=9.8*dt;player.position.y=Math.max(0,player.position.y+flatVy*dt);
+  if(player.position.y<=0){player.position.y=0;flatVy=0;onGround=true;}
+  for(const c of colliders)slide(player.position,c);
+  player.position.x=Math.max(-68,Math.min(68,player.position.x));
+  player.position.z=Math.max(-68,Math.min(68,player.position.z));
+  if(document.pointerLockElement&&keys.KeyR)shoot(flatAim());
+}
+function updateHUD(){
+  let hs='';for(let i=0;i<5;i++)hs+=i<hp?'&#10084;':'&#129704;';
+  $('hearts').innerHTML=hs;$('scorel').textContent='SCORE '+score;
+}
+function updateRemotes(dt){
+  for(const r of remotes.values()){
+    if(r.tx!==undefined){
+      r.g.position.lerp(new THREE.Vector3(r.tx,r.g.position.y,r.tz),Math.min(1,dt*8));
+      if(r.ry!==undefined)r.g.rotation.y=r.ry;
+      if(r.hL)r.g.children[3].position.set(-0.4+((r.hL[0]-r.tx)),1.0+(r.hL[1]-1.0)*0.3,0.15+(r.hL[2]-r.tz));
+    }
+  }
+}
+let lastT=0;
+renderer.setAnimationLoop((t)=>{
+  const dt=Math.min(0.05,(t-lastT)/1000||0.016);lastT=t;
+  for(let i=tracers.length-1;i>=0;i--){tracers[i].t-=dt;if(tracers[i].t<=0){scene.remove(tracers[i].l);tracers.splice(i,1);}}
+  if(mode){
+    updateLoco(dt);monkeUpdate(dt);updateRemotes(dt);
+    const now=performance.now();
+    if(net.ws&&net.ws.readyState===1){
+      broadcastPose();broadcastSnap();
+      if(now-net.lastHb>4000){net.lastHb=now;netSend({t:'hb'});}
+      if(net.ws.url.indexOf('room=')>=0)$('netline').textContent='live server: room '+room+' ('+(isHost?'host':'guest')+')';
+    }else $('netline').textContent='solo play (offline)';
+    if(alive&&mode==='vr')shootFromGrip();
+  }
+  renderer.render(scene,camera);
+});
+// VR: hold grip to shoot continuously (pumping the gun like a monke)
+function shootFromGrip(){
+  const s=renderer.xr.getSession();if(!s)return;
+  for(const src of s.inputSources){
+    if(src.handedness==='right'&&src.gamepad&&(src.gamepad.buttons[1]&&src.gamepad.buttons[1].pressed||src.gamepad.buttons[5]&&src.gamepad.buttons[5].pressed))shoot(gunAimVR());
+  }
+}
+</script>
+</body>
+</html>
